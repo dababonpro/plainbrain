@@ -359,11 +359,34 @@ def decide(payload: dict) -> dict:
     return _claude_ask() if claude else _cursor_ask()
 
 
+def _rust_guard_bin() -> Path | None:
+    impl = os.environ.get("PLAINBRAIN_HOOKS_IMPL", "auto").strip().lower()
+    if impl == "python":
+        return None
+    exe = "plainbrain_guard.exe" if os.name == "nt" else "plainbrain_guard"
+    root = CHECKOUT
+    for path in (
+        root / "rust" / "plainbrain-guard" / "bin" / exe,
+        root / "rust" / "plainbrain-guard" / "target" / "x86_64-pc-windows-msvc" / "release" / exe,
+        root / "rust" / "plainbrain-guard" / "target" / "release" / exe,
+    ):
+        if path.is_file():
+            return path
+    return None
+
+
 def main() -> int:
     stream = getattr(sys.stdin, "buffer", None)
-    raw = stream.read().decode("utf-8-sig") if stream is not None else sys.stdin.read()
+    raw = stream.read() if stream is not None else sys.stdin.buffer.read()
+    rust = _rust_guard_bin()
+    if rust is not None:
+        import subprocess
+
+        run = subprocess.run([str(rust), *sys.argv[1:]], input=raw)
+        return run.returncode
+    text = raw.decode("utf-8-sig") if isinstance(raw, (bytes, bytearray)) else raw
     try:
-        payload = json.loads(raw) if raw.strip() else {}
+        payload = json.loads(text) if text.strip() else {}
     except json.JSONDecodeError:
         payload = {}
     if not isinstance(payload, dict):

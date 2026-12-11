@@ -64,7 +64,12 @@ def is_ephemeral_path(path: Path, temp_root: Path | None = None) -> bool:
 
 
 def resolve_hook_command(kind: str, root: Path | None = None, temp_root: Path | None = None) -> str:
-    """Resolve the command string for Plainbrain's `guard` or `nudge` hook."""
+    """Resolve the command string for Plainbrain's `guard` or `nudge` hook.
+
+    Install always points at the Python entry (or scripts/inbox_guard.py). That entry may
+    exec the Rust binary when PLAINBRAIN_HOOKS_IMPL=rust|auto and the binary exists, so a
+    missing/moved binary still falls back to Python.
+    """
     if kind == "guard":
         bin_name, script = "plainbrain-guard", "inbox_guard.py"
     elif kind == "nudge":
