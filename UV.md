@@ -1,4 +1,4 @@
-# uv + ruff
+﻿# uv + ruff
 
 Rust-powered Python tooling without rewriting Plainbrain in Rust.
 
@@ -12,8 +12,9 @@ uv tool install ruff
 
 ## Use in this repo
 
+From the repo root:
+
 ```powershell
-cd C:\Github_Personal\plainbrain
 uvx ruff check plainbrain scripts tests
 uvx ruff format --check plainbrain scripts tests
 ```

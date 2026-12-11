@@ -63,33 +63,15 @@ def is_ephemeral_path(path: Path, temp_root: Path | None = None) -> bool:
     return False
 
 
-def _rust_guard_bin(root: Path | None) -> Path | None:
-    """Optional Rust PreToolUse guard built under rust/plainbrain-guard/bin."""
-    if root is None:
-        return None
-    exe = "plainbrain_guard.exe" if os.name == "nt" else "plainbrain_guard"
-    candidates = [
-        root / "rust" / "plainbrain-guard" / "bin" / exe,
-        root / "rust" / "plainbrain-guard" / "target" / "x86_64-pc-windows-msvc" / "release" / exe,
-        root / "rust" / "plainbrain-guard" / "target" / "release" / exe,
-    ]
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
-
-
 def resolve_hook_command(kind: str, root: Path | None = None, temp_root: Path | None = None) -> str:
-    """Resolve the command string for Plainbrain's `guard` or `nudge` hook."""
+    """Resolve the command string for Plainbrain's `guard` or `nudge` hook.
+
+    Install always points at the Python entry (or scripts/inbox_guard.py). That entry may
+    exec the Rust binary when PLAINBRAIN_HOOKS_IMPL=rust|auto and the binary exists, so a
+    missing/moved binary still falls back to Python.
+    """
     if kind == "guard":
         bin_name, script = "plainbrain-guard", "inbox_guard.py"
-        impl = os.environ.get("PLAINBRAIN_HOOKS_IMPL", "auto").strip().lower()
-        rust_bin = _rust_guard_bin(root)
-        if rust_bin is not None and impl in {"rust", "auto"}:
-            return f'"{rust_bin.as_posix()}"'
-        if impl == "rust" and rust_bin is None:
-            # Fall through to Python; caller still gets a working hook.
-            pass
     elif kind == "nudge":
         bin_name, script = "plainbrain-nudge", "capture_nudge.py"
     else:

@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 fn as_plugin() -> bool {
-    env::var_os("CLAUDE_PLUGIN_ROOT").is_some()
+    env::var("CLAUDE_PLUGIN_ROOT")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -68,16 +71,18 @@ fn global_mode() -> bool {
 }
 
 fn home() -> Option<PathBuf> {
-    if let Ok(named) = env::var("BRAIN_ROOT") {
-        let named = named.trim();
-        if !named.is_empty() {
-            let folder = PathBuf::from(named);
-            if folder.is_dir() {
-                return Some(folder);
+    // Match plainbrain.home.resolve_global_root: BRAIN_ROOT only for plugin/packaged.
+    // A clone guards itself whatever BRAIN_ROOT says.
+    if global_mode() {
+        if let Ok(named) = env::var("BRAIN_ROOT") {
+            let named = named.trim();
+            if !named.is_empty() {
+                let folder = PathBuf::from(named);
+                if folder.is_dir() {
+                    return Some(folder);
+                }
             }
         }
-    }
-    if global_mode() {
         return recorded_folder();
     }
     if let Ok(exe) = env::current_exe() {
@@ -92,7 +97,7 @@ fn home() -> Option<PathBuf> {
             return Some(root);
         }
     }
-    recorded_folder()
+    None
 }
 
 fn inbox_path() -> PathBuf {
@@ -179,6 +184,39 @@ fn norm(path: &str) -> String {
     text.to_lowercase()
 }
 
+/// Path as the filesystem spells it (`..`, links, Windows short names), matching Python `_real`.
+fn real(path: &str) -> String {
+    use std::path::{Component, PathBuf};
+    let mut text = path.trim().trim_matches(|c| c == '\'' || c == '"').to_string();
+    if let Some(caps) = drive_path_re().captures(&text.replace('\\', "/")) {
+        text = format!("{}:/{}", &caps[1], &caps[2]);
+    }
+    // Lexically collapse `.` / `..` first so missing intermediate dirs still compare equal.
+    let mut cleaned = PathBuf::new();
+    for comp in PathBuf::from(&text).components() {
+        match comp {
+            Component::ParentDir => {
+                cleaned.pop();
+            }
+            Component::CurDir => {}
+            other => cleaned.push(other.as_os_str()),
+        }
+    }
+    match std::fs::canonicalize(&cleaned) {
+        Ok(p) => {
+            let mut s = p.to_string_lossy().replace('\\', "/");
+            if let Some(stripped) = s.strip_prefix("//?/") {
+                s = stripped.to_string();
+            }
+            if let Some(stripped) = s.strip_prefix("//?/UNC/") {
+                s = format!("//{stripped}");
+            }
+            norm(&s)
+        }
+        Err(_) => norm(&cleaned.to_string_lossy()),
+    }
+}
+
 fn inbox_key() -> String {
     norm(inbox_path().to_string_lossy().as_ref())
 }
@@ -189,6 +227,24 @@ fn registry_key() -> String {
 
 fn root_key() -> String {
     norm(
+        inbox_path()
+            .parent()
+            .unwrap_or_else(|| Path::new(".not-set-up"))
+            .to_string_lossy()
+            .as_ref(),
+    )
+}
+
+fn inbox_real() -> String {
+    real(inbox_path().to_string_lossy().as_ref())
+}
+
+fn registry_real() -> String {
+    real(registry_path().to_string_lossy().as_ref())
+}
+
+fn root_real() -> String {
+    real(
         inbox_path()
             .parent()
             .unwrap_or_else(|| Path::new(".not-set-up"))
@@ -254,10 +310,11 @@ fn patch_file_re() -> &'static Regex {
 fn write_words_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
+        // No lookaround (regex crate). .NET write APIs listed positively instead of (?!read...).
         Regex::new(
-            r"(?i)\b(set-content|out-file|add-content|clear-content|remove-item|copy-item|move-item|del|erase|rm|cp|mv|copy|move|ren|tee|truncate|new-item|ni|set-item|rename-item|rni)\b|\[(?:system\.)?io\.(?:file|fileinfo|streamwriter|filestream)\]::(?!read|exists|open(?:read|text)\b)|\bnew-object\s+(?:system\.)?io\.(?:streamwriter|filestream)\b|\bperl\s+(-\S*\s+)*-\S*i|\bsed\s+(-\S*\s+)*-i|\bgit\s+(checkout|restore|reset|stash|clean)\b",
+            r"(?i)\b(set-content|out-file|add-content|clear-content|remove-item|copy-item|move-item|del|erase|rm|cp|mv|copy|move|ren|tee|truncate|new-item|ni|set-item|rename-item|rni)\b|\[(?:system\.)?io\.(?:file|fileinfo)\]::(?:write|append|create|replace|move|copy|delete|set)|\[(?:system\.)?io\.(?:streamwriter|filestream)\]::|\bnew-object\s+(?:system\.)?io\.(?:streamwriter|filestream)\b|\bperl\s+(-\S*\s+)*-\S*i|\bsed\s+(-\S*\s+)*-i|\bgit\s+(checkout|restore|reset|stash|clean)\b",
         )
-        .unwrap()
+        .expect("write_words_re")
     })
 }
 
@@ -309,9 +366,9 @@ fn cwd_of(payload: &Value) -> String {
     String::new()
 }
 
-fn is_target(path: &str, cwd: &str, target: &str) -> bool {
+fn is_target(path: &str, cwd: &str, target_key: &str, target_real: &str) -> bool {
     let key = norm(path);
-    let target_name = Path::new(target)
+    let target_name = Path::new(target_key)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("");
@@ -325,26 +382,35 @@ fn is_target(path: &str, cwd: &str, target: &str) -> bool {
         return false;
     }
     if abs_drive_re().is_match(&key) || key.starts_with('/') {
-        return key == target;
+        return key == target_key || real(path) == target_real;
     }
     if cwd.is_empty() {
         return !global_mode();
     }
     let joined = format!("{}/{}", cwd.trim_end_matches('/'), key).replace("/./", "/");
-    norm(&joined) == target
+    if norm(&joined) == target_key {
+        return true;
+    }
+    let as_given = path.trim().trim_matches(|c| c == '\'' || c == '"');
+    real(&format!("{}/{}", cwd.trim_end_matches(['/', '\\']), as_given)) == target_real
 }
 
 fn is_inbox(path: &str, cwd: &str) -> bool {
-    is_target(path, cwd, &inbox_key())
+    is_target(path, cwd, &inbox_key(), &inbox_real())
 }
 
 fn is_registry(path: &str, cwd: &str) -> bool {
-    is_target(path, cwd, &registry_key())
+    is_target(path, cwd, &registry_key(), &registry_real())
 }
 
-fn mentions(command: &str, cwd: &str, target: &str) -> bool {
+fn shell_path_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""([^"]*)"|'([^']*)'|([^\s"'<>|;&()=]+)"#).unwrap())
+}
+
+fn mentions(command: &str, cwd: &str, target_key: &str, target_real: &str) -> bool {
     let lowered = command.replace('\\', "/").to_lowercase();
-    let name = Path::new(target)
+    let name = Path::new(target_key)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("")
@@ -352,14 +418,27 @@ fn mentions(command: &str, cwd: &str, target: &str) -> bool {
     if home().is_none() || !lowered.contains(&name) {
         return false;
     }
-    if norm(&lowered).contains(target) {
+    if norm(&lowered).contains(target_key) {
         return true;
     }
     if cwd.is_empty() {
         return !global_mode();
     }
-    if norm(cwd).trim_end_matches('/') == root_key().trim_end_matches('/') {
+    if norm(cwd).trim_end_matches('/') == root_key().trim_end_matches('/')
+        || real(cwd) == root_real()
+    {
         return true;
+    }
+    for caps in shell_path_re().captures_iter(command) {
+        let token = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .or_else(|| caps.get(3))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        if norm(token).ends_with(&name) && is_target(token, cwd, target_key, target_real) {
+            return true;
+        }
     }
     false
 }
@@ -422,6 +501,41 @@ fn claude_ask() -> Value {
     })
 }
 
+fn brain_py_end_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/\\])brain\.py$").unwrap())
+}
+
+fn py_flags_quoted_script_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"^(?:\s+-\S+)*\s+(?:"([^"]*)"|'([^']*)')"#).unwrap())
+}
+
+fn py_exe_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    // Consuming whitespace (regex crate has no lookahead).
+    RE.get_or_init(|| Regex::new(r"(?i)^(?:\S*python\S*|py)\s+").unwrap())
+}
+
+/// Match optional python flags + quoted/unquoted brain.py + subcommand (Python `_match_python_brain`).
+fn match_python_brain(tail: &str) -> bool {
+    if let Some(m) = py_flags_quoted_script_re().captures(tail) {
+        let script = m.get(1).or_else(|| m.get(2)).map(|x| x.as_str()).unwrap_or("");
+        if m.get(1).is_some() && (script.contains("$(") || script.contains('`')) {
+            return false;
+        }
+        if !brain_py_end_re().is_match(script) {
+            return false;
+        }
+        let rest = quoted_re().replace_all(&tail[m.get(0).unwrap().end()..], "\"\"");
+        let probe = format!("python brain.py{rest}");
+        return own_command_re().is_match(&probe) && !chain_re().is_match(&rest);
+    }
+    let rest = quoted_re().replace_all(tail, "\"\"");
+    let bare = format!("python{rest}");
+    own_command_re().is_match(&bare) && !chain_re().is_match(&bare)
+}
+
 fn own_command(command: &str) -> bool {
     let mut text = command.trim().to_string();
     if let Some(stripped) = text.strip_prefix("&").map(str::trim_start) {
@@ -444,7 +558,10 @@ fn own_command(command: &str) -> bool {
         if !path.to_lowercase().contains("python") {
             return false;
         }
-        text = format!("python{}", &text[caps.get(0).unwrap().end()..]);
+        return match_python_brain(&text[caps.get(0).unwrap().end()..]);
+    }
+    if let Some(m) = py_exe_re().find(&text) {
+        return match_python_brain(&text[m.end()..]);
     }
     let bare = quoted_re().replace_all(&text, "\"\"");
     own_command_re().is_match(&bare) && !chain_re().is_match(&bare)
@@ -480,8 +597,8 @@ fn shell(command: &str, claude: bool, cwd: &str) -> Value {
     } else {
         json!({"permission": "allow"})
     };
-    let inbox = mentions(command, cwd, &inbox_key());
-    let registry = mentions(command, cwd, &registry_key());
+    let inbox = mentions(command, cwd, &inbox_key(), &inbox_real());
+    let registry = mentions(command, cwd, &registry_key(), &registry_real());
     if !(inbox || registry) || own_command(command) {
         return allow;
     }

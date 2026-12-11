@@ -18,11 +18,17 @@ TARGET = (
 
 def main() -> int:
     BIN.mkdir(exist_ok=True)
+    # Prefer release only — never pick up a debug binary via rglob.
     candidates = [
         TARGET,
         ROOT / "target" / "release" / TARGET.name,
-        *ROOT.joinpath("target").rglob(TARGET.name),
     ]
+    cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if cargo_target:
+        candidates.append(
+            Path(cargo_target) / "x86_64-pc-windows-msvc" / "release" / TARGET.name
+        )
+        candidates.append(Path(cargo_target) / "release" / TARGET.name)
     src = next((p for p in candidates if p.is_file()), None)
     if src is None:
         print(f"missing {TARGET.name}")
