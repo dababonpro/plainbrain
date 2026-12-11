@@ -118,7 +118,7 @@ done: 0
 ## What keeps it safe
 
 - **The inbox is append-only.** Agents add lines with `capture` and never rewrite `INBOX.md`.
-- **Inbox protection:** Claude Code, Cursor, Codex, Antigravity, and Block goose block direct inbox edits through hooks. Run `plainbrain doctor` once to verify that your hook blocks direct edits on your machine.
+- **Inbox protection:** Claude Code, Cursor, Codex, Antigravity, and Block goose block direct inbox edits through hooks. Run `plainbrain doctor` once to verify that your hook blocks direct edits on your machine. Install always uses the Python guard; if you want a faster optional native build of the same rules, see [rust/plainbrain-guard/README.md](rust/plainbrain-guard/README.md).
 - **Outside this folder too:** `plainbrain hooks install` adds the inbox guard to the user-level hook files of Claude Code, Cursor, and Antigravity so it protects your inbox from every project (and keeps every other setting; add `--dry-run` to preview). The Claude plugin already does this for Claude Code.
 - **Nothing finished goes unrecorded:** in Claude Code (plugin or `hooks install`), when a session ends with commits, pull requests, or Jira tickets created or moved after the last capture, the agent is asked once to capture them, or to say nothing is worth tracking.
 - **You approve commitments.** Agents propose changes to `REGISTRY.md` and write them only after you accept. Each `registry` command edits one item, checks the rules, and logs the change in `reviews/registry/YYYY-MM.md`. In Claude Code and Cursor, a direct edit to `REGISTRY.md` shows a permission prompt, so you approve the exact change before it is written.
