@@ -1,0 +1,14 @@
+[package]
+name = "plainbrain-guard"
+version = "0.1.0"
+edition = "2021"
+description = "Rust PreToolUse guard for Plainbrain INBOX.md / REGISTRY.md"
+license = "MIT"
+
+[dependencies]
+regex = "1"
+serde_json = "1"
+
+[[bin]]
+name = "plainbrain_guard"
+path = "src/bin/plainbrain_guard.rs"

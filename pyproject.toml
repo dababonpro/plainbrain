@@ -16,6 +16,18 @@ dependencies = []
 mcp = ["mcp>=1.30,<2"]
 dev = ["pytest"]
 
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["knowledge", "templates", "views", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+
 [project.urls]
 Homepage = "https://dababon.pro/plainbrain/"
 Repository = "https://github.com/dababonpro/plainbrain"
