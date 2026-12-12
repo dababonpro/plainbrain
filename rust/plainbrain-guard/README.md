@@ -47,6 +47,18 @@ Keep hooks on the Python entry (what `plainbrain hooks install` writes). When `i
 
 Do not point your agent hook JSON at the raw `.exe` alone: if you move or rebuild and the path breaks, the hook fails closed. The Python entry keeps a fallback.
 
+## Time your hook first
+
+Before you build anything, find out whether startup is your cost. This needs only Python:
+
+```bash
+python rust/plainbrain-guard/time_hook.py
+```
+
+It starts an empty Python program and the Python guard as new programs, 30 times each, and prints the medians. If the empty program takes most of the guard's time, the wait is Python starting up, and a native build is what removes it. Once the binary is in `bin/`, the same command times it too. Add `--hook "your command"` to time any other command hook the same way.
+
+The request it sends is a harmless `echo hello`; nothing is written. The numbers are for your machine at that moment.
+
 ## Check it
 
 With the binary in `bin/`:
