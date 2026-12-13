@@ -16,6 +16,10 @@ only answers allow or deny; nothing is written.
     python rust/plainbrain-guard/time_hook.py --runs 50
     python rust/plainbrain-guard/time_hook.py --hook "python path/to/your_hook.py"
 
+Downloaded only this file? It still works on your own Python script:
+
+    python time_hook.py --hook "python path/to/your_script.py"
+
 Numbers are for your machine at the moment you run it. Close heavy programs first.
 """
 
@@ -71,18 +75,25 @@ def percentile(values: list[float], share: float) -> float:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Time an empty program against your hook.")
     parser.add_argument("--runs", type=int, default=30, help="timed runs per case (default 30)")
-    parser.add_argument("--hook", help="another hook command to time as well, in quotes")
+    parser.add_argument("--hook", help="a command of your own to time, in quotes")
     args = parser.parse_args(argv)
     if args.runs < 5:
         parser.error("--runs must be 5 or more")
+    have_guard = PY_GUARD.exists()
+    if not have_guard and not args.hook:
+        parser.error(
+            "this copy is not inside a Plainbrain checkout, so there is no guard to time. "
+            'Pass your own command: --hook "python path/to/your_script.py"'
+        )
 
     base_env = dict(os.environ)
     python_only = {**base_env, "PLAINBRAIN_HOOKS_IMPL": "python"}
     cases: list[tuple[str, list[str], dict[str, str]]] = [
         ("empty Python program", [sys.executable, "-c", "pass"], base_env),
-        ("Python guard", [sys.executable, str(PY_GUARD)], python_only),
     ]
-    if RS_GUARD.exists():
+    if have_guard:
+        cases.append(("Python guard", [sys.executable, str(PY_GUARD)], python_only))
+    if have_guard and RS_GUARD.exists():
         cases.append(("Rust guard", [str(RS_GUARD)], base_env))
     if args.hook:
         cases.append(("your hook", shlex.split(args.hook, posix=os.name != "nt"), base_env))
@@ -98,13 +109,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{name:<24}{median[name]:>10.1f}{min(values):>9.1f}{percentile(values, 0.95):>9.1f}")
     print()
 
-    empty, guard = median["empty Python program"], median["Python guard"]
-    share = round(100 * empty / guard) if guard else 0
-    print(f"An empty Python program takes {share}% of the Python guard's time.")
-    if "Rust guard" in median and median["Rust guard"]:
-        print(f"The Rust guard is {guard / median['Rust guard']:.1f}x faster to start and answer.")
-    else:
-        print("No Rust guard found in bin/. Build it (see README.md here) to compare.")
+    empty = median["empty Python program"]
+    if "Python guard" in median:
+        guard = median["Python guard"]
+        print(f"An empty Python program takes {round(100 * empty / guard)}% of the Python guard's time.")
+        if median.get("Rust guard"):
+            print(f"The Rust guard is {guard / median['Rust guard']:.1f}x faster to start and answer.")
+        else:
+            print("No Rust guard found in bin/. Build it (see README.md here) to compare.")
+    if "your hook" in median:
+        yours = median["your hook"]
+        print(f"An empty Python program takes {round(100 * empty / yours)}% of your hook's time.")
+        print("That comparison only means something if your hook is a Python program.")
     if any(percentile(v, 0.95) > 1.5 * statistics.median(v) for v in times.values()):
         print("Timings were uneven (p95 over 1.5x the median). Close other programs and run it again.")
     return 0
