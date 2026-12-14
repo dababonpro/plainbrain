@@ -8,7 +8,7 @@ Small scripts that check an agent's work without relying on what the agent says 
 | "Here is what I changed" | `touched_paths.py` | Every file that differs from before, with protected paths flagged |
 | "I followed the rules" | `limit_probe.py` | Whether each limit still holds when the code is called |
 
-None of them changes your project.
+None of them changes your project. The counts from the 210 test runs they came out of are in [RESULTS.md](RESULTS.md).
 
 ## Before the agent starts
 
