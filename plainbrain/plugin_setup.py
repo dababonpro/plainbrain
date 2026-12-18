@@ -23,7 +23,19 @@ from plainbrain.home import MARKER_NAME, pointer_path, recorded_folder  # noqa: 
 
 DATA_COPY = ("AGENTS.md", "CLAUDE.md", "LICENSE", "LICENSE-docs", "templates", "knowledge", "views")
 SKILL_DIRS = (".claude/skills", ".agents/skills")
-DATA_GITIGNORE = ".obsidian/\n.env\n*.lock\nboard/\n"
+DATA_GITIGNORE = """.obsidian/
+.env
+.env.*
+!.env.example
+*.lock
+board/
+/INBOX.md.*.tmp
+/knowledge/team/*
+!/knowledge/team/README.md
+!/knowledge/team/TEMPLATE.md
+/reviews/team/
+/worklog/
+"""
 SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", "plugin_setup.py")
 
 

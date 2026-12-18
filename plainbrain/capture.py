@@ -1,12 +1,15 @@
 """Append-only capture. A session may add a line; it may not rewrite the inbox."""
+import os
 import re
+import tempfile
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from plainbrain.filelock import hold
 from plainbrain.model import RegistryParseError, inbox_items, parse_registry, valid_date
 from plainbrain.unshipped import scan_repo, summary_line
+
 
 class CaptureError(Exception):
     pass
@@ -24,6 +27,7 @@ def inbox_lock(root: Path):
 
 
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.IGNORECASE)
 FROM_RE = re.compile(r"\(from [^,\n]+, \d{4}-\d{2}-\d{2}\)\s*$")
 
 TRIAGE_BODIES = (
@@ -165,7 +169,7 @@ def format_bullet(repo: str, text: str, today: str) -> str:
     body = text.strip()
     if body.startswith("- "):
         body = body[2:].strip()
-    if not body or "\n" in body or "\r" in body or body.startswith("#"):
+    if len(body.splitlines()) != 1 or body.startswith("#"):
         raise CaptureError("capture text must be one non-empty line")
     if FROM_RE.search(body):
         return f"- {body}"
@@ -188,6 +192,25 @@ def check_root(root: Path) -> Path:
     return resolved
 
 
+def _replace_inbox(path: Path, updated: str) -> None:
+    """Publish the checked text under the inbox lock only after the entire write succeeds."""
+    temp = None
+    try:
+        # Existing installs ignore *.lock, including incomplete copies after a crash.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+            prefix=f"{path.name}.", suffix=".tmp.lock", delete=False,
+        ) as handle:
+            temp = Path(handle.name)
+            handle.write(updated)
+        os.replace(temp, path)
+    except (OSError, UnicodeError) as exc:
+        if temp is not None:
+            with suppress(OSError):
+                temp.unlink()
+        raise CaptureError(f"could not replace INBOX.md: {exc}") from exc
+
+
 def capture_line(root: Path, repo: str, text: str, today: str) -> str:
     bullet = format_bullet(repo, text, today)
     root = check_root(root)
@@ -203,8 +226,7 @@ def capture_line(root: Path, repo: str, text: str, today: str) -> str:
             raise CaptureError("refusing to shrink INBOX.md")
         if bullet[2:] not in inbox_items(updated):
             raise CaptureError("refusing to shrink INBOX.md")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(updated, encoding="utf-8", newline="\n")
+        _replace_inbox(path, updated)
     return bullet
 
 
@@ -266,7 +288,7 @@ def drop_lines(root: Path, exact: list[str] | None = None, contains: list[str] |
             stripped = line.strip()
             if stripped and not stripped.startswith(("- ", "* ", "#")) and stripped not in updated:
                 raise CaptureError("drop would change more than the named lines; nothing written")
-        path.write_text(updated, encoding="utf-8", newline="\n")
+        _replace_inbox(path, updated)
     return removed
 
 
@@ -302,10 +324,19 @@ def _card_repo(text: str) -> str:
     return ""
 
 
-def repo_view(root: Path, repo: str, today: str) -> str:
+def repo_view(root: Path, repo: str, today: str, *, compact: bool = False) -> str:
     """Open commitments, the newest inbox line, the card, and unshipped work for one repo."""
-    root = Path(root)
     repo = repo.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo) or repo.endswith(".") or WINDOWS_DEVICE.match(repo):
+        raise CaptureError("repo must be a single valid folder name")
+    root = Path(root).resolve()
+    cards = root / "knowledge" / "projects"
+    try:
+        card_path = (cards / f"{repo}.md").resolve()
+    except (OSError, RuntimeError) as exc:
+        raise CaptureError("cannot resolve the project card") from exc
+    if card_path.parent != cards:
+        raise CaptureError("project card must stay in knowledge/projects")
     lines = [f"# {repo}", "", f"As of {today}.", ""]
     open_items: list[str] = []
     registry = root / "REGISTRY.md"
@@ -324,19 +355,25 @@ def repo_view(root: Path, repo: str, today: str) -> str:
     lines.append("")
     inbox = root / "INBOX.md"
     captured = inbox_items(inbox.read_text(encoding="utf-8")) if inbox.is_file() else []
-    newest = ""
-    for line in captured:
-        if re.search(rf"\(from {re.escape(repo)}, \d{{4}}-\d{{2}}-\d{{2}}\)\s*$", line):
-            newest = line
+    suffix = re.compile(rf"\(from {re.escape(repo)}, \d{{4}}-\d{{2}}-\d{{2}}\)\s*$")
+    newest = next((line for line in reversed(captured) if suffix.search(line)), "")
     lines.extend(["## Newest inbox line", "", f"- {newest}" if newest else "- None.", ""])
-    card_path = root / "knowledge" / "projects" / f"{repo}.md"
     now = ""
     checkout = ""
     if card_path.is_file():
         card = card_path.read_text(encoding="utf-8")
         now = _section(card, "## Now")
-        checkout = _card_repo(card)
+        if compact and len(now) > 700:
+            tail = now[-600:]
+            paragraph = tail.rpartition("\n\n")[2]
+            tail = paragraph if "\n\n" in tail and len(paragraph) >= 160 else "…" + tail
+            now = f"[Excerpt from knowledge/projects/{repo}.md, full card available without compact mode]\n{tail}"
+        if not compact:
+            checkout = _card_repo(card)
     lines.extend(["## Now", "", now or "- No project card.", ""])
+    if compact:
+        lines.append("Git scan skipped. Use compact=False for unshipped work.")
+        return "\n".join(lines) + "\n"
     lines.extend(["## Unshipped", ""])
     folder = Path(checkout) if checkout else None
     if folder is None or not folder.is_dir() or not (folder / ".git").exists():
