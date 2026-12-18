@@ -1,6 +1,7 @@
 """Plainbrain installed as a Claude plugin: the manifest, the setup script, and finding the owner's folder."""
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -67,7 +68,7 @@ def test_setup_copies_the_template_and_records_the_folder(tmp_path, fake_home):
     assert not (target / "plugin-skills").exists() and not (target / ".claude-plugin").exists()
     assert not (target / "tests").exists()
     gitignore = (target / ".gitignore").read_text(encoding="utf-8")
-    assert "board/" in gitignore and "reviews/" not in gitignore
+    assert "board/" in gitignore.splitlines() and "reviews/" not in gitignore.splitlines()
     assert (fake_home / ".plainbrain").read_text(encoding="utf-8").strip() == target.resolve().as_posix()
     assert "Recorded in" in message and home.recorded_folder() == Path(target.resolve().as_posix())
 
@@ -78,7 +79,7 @@ def test_package_setup_writes_resolved_guard_hooks_and_skips_hooks_on_ephemeral(
     target = tmp_path / "pkg-brain"
     monkeypatch.setattr(global_hooks, "resolve_hook_command", lambda kind, root=None, temp_root=None: "/venv/bin/plainbrain-guard")
     assert cli.main(["setup", "--to", str(target)]) == 0
-    out = capsys.readouterr().out
+    capsys.readouterr()
     assert (target / ".plainbrain-folder").is_file()
     assert "/venv/bin/plainbrain-guard" in (target / ".claude" / "settings.json").read_text(encoding="utf-8")
     assert "/venv/bin/plainbrain-guard" in (target / ".cursor" / "hooks.json").read_text(encoding="utf-8")
@@ -289,6 +290,7 @@ def test_guard_as_a_plugin_takes_the_named_folder_and_expands_a_tilde(tmp_path):
     guard = [str(ROOT / "scripts" / "inbox_guard.py")]
     (env_home / ".plainbrain").write_text("~/brain\n", encoding="utf-8")
     assert "deny" in _run(guard, env_home, _edit(env_home / "brain" / BOX)).stdout
+    assert "deny" in _run(guard, env_home, _edit(env_home / "brain" / BOX), extra={"BRAIN_ROOT": "~/brain"}).stdout
     extra = {"BRAIN_ROOT": str(named)}
     assert "deny" in _run(guard, env_home, _edit(named / BOX), extra=extra).stdout
     assert "deny" not in _run(guard, env_home, _edit(env_home / "brain" / BOX), extra=extra).stdout
@@ -331,3 +333,23 @@ def test_listing_icon_is_a_square_png_of_an_accepted_size():
     width, height = struct.unpack(">II", data[16:24])
     # The directory takes a square PNG of 512 to 2048 px a side, under 2 MB, and only at first submission.
     assert width == height and 512 <= width <= 2048 and len(data) < 2 * 1024 * 1024
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="requires Git")
+def test_setup_ignores_private_files_but_keeps_templates_and_daily_reviews(tmp_path, fake_home):
+    folder = tmp_path / "new-brain"
+    plugin_setup.set_up(folder)
+    subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+    private = [
+        "knowledge/team/member.md", "knowledge/team/notes/day.md", "reviews/team/report.md",
+        "worklog/sessions.jsonl", "INBOX.md.random.tmp", ".env", ".env.local",
+    ]
+    public = [
+        "knowledge/team/README.md", "knowledge/team/TEMPLATE.md", "reviews/daily/day.md", ".env.example",
+    ]
+    ignored = subprocess.check_output(["git", "check-ignore", "--", *private, *public], cwd=folder, text=True)
+    assert ignored.splitlines() == private
+    custom = folder / ".gitignore"
+    custom.write_text("owner-files/\n", encoding="utf-8")
+    plugin_setup.set_up(folder, adopt=True)
+    assert custom.read_text(encoding="utf-8") == "owner-files/\n"

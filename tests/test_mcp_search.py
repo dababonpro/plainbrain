@@ -91,3 +91,100 @@ def test_capture_tool_appends_and_reports_refusals(root):
     assert text.startswith(INBOX) and text.rstrip().endswith(line)
     assert mcp_server.capture("site", "two\nlines").startswith("Not captured:")
     assert mcp_server.capture("bad repo name", "x").startswith("Not captured:")
+
+
+def test_index_reuses_only_unchanged_documents(root, monkeypatch):
+    import os
+
+    import plainbrain.search as index
+
+    counted = []
+    original = index._count
+
+    def count(chunk):
+        counted.append(chunk.path)
+        return original(chunk)
+
+    monkeypatch.setattr(index, "_count", count)
+    first = search(root, "launch")
+    counted.clear()
+    assert search(root, "launch") == first
+    assert not counted
+    note = root / "knowledge" / "seo.md"
+    stamp = note.stat().st_mtime_ns
+    note.write_bytes(note.read_bytes().replace(b"launch", b"rocket"))
+    os.utime(note, ns=(stamp, stamp))
+    assert search(root, "rocket")[0]["path"] == "knowledge/seo.md"
+    assert set(counted) == {"knowledge/seo.md"}
+    note.rename(note.with_name("moved.md"))
+    assert search(root, "rocket")[0]["path"] == "knowledge/moved.md"
+    note.with_name("moved.md").unlink()
+    assert not search(root, "rocket")
+    assert not search(root / "other", "lunch")
+
+
+def test_compact_brief_preserves_actions_and_flags_omissions(root):
+    daily = root / "reviews" / "daily"
+    daily.mkdir(parents=True)
+    full = ("# Brief 2026-12-18\nAttention: overdue\n## Blocked\nWait\n## Inbox clashes\n- long note\n"
+            "## Deadlines\nDue now\n## Next hour\nAct\n## For the next brief\nsnapshot:\n")
+    (daily / "2026-12-18.md").write_text(full, encoding="utf-8")
+    assert mcp_server.latest_brief() == full
+    compact = mcp_server.latest_brief(compact=True)
+    assert all(part in compact for part in ("Attention: overdue", "Wait", "Due now", "Act", "Inbox clashes"))
+    assert "long note" not in compact and "snapshot:" not in compact
+    assert mcp_server.for_repo("../outside").startswith("Invalid repo:")
+
+
+def test_compact_repo_keeps_commitments_and_latest_capture(root):
+    mcp_server.capture("my-website", "First update")
+    mcp_server.capture("my-website", "Last update")
+    compact = mcp_server.for_repo("my-website", compact=True)
+    assert "chat-password" in compact and "Last update" in compact and "First update" not in compact
+    assert "Git scan skipped" in compact and "## Unshipped" not in compact
+    assert "## Unshipped" in mcp_server.for_repo("my-website")
+    assert mcp_server.for_repo("../outside", compact=True).startswith("Invalid repo:")
+
+
+@pytest.mark.parametrize("focus", ["chat-password", ""])
+def test_compact_brief_preserves_the_rendered_focus_without_snapshot(root, focus):
+    from plainbrain.brief import render_brief
+
+    full = render_brief(
+        "2026-12-18", ["- No changes"], ["- None"], "Check the next step",
+        {"active": 1, "waiting": 0, "someday": 0, "done": 0}, "Two hours", 1234, focus,
+    )
+    daily = root / "reviews" / "daily"
+    daily.mkdir(parents=True)
+    (daily / "2026-12-18.md").write_text(full, encoding="utf-8")
+    assert mcp_server.latest_brief() == full
+    compact = mcp_server.latest_brief(compact=True)
+    assert "Check the next step" in compact and "inbox: 1234" not in compact
+    assert compact.count("focus:") == int(bool(focus))
+    if focus:
+        assert f"focus: {focus}" in compact
+
+
+def test_search_skips_directories_and_outside_sources_even_after_caching(root, monkeypatch):
+    archive = root / "archive"
+    archive.mkdir()
+    (archive / "past.md").write_text("# Former\nlaunch\n", encoding="utf-8")
+    (root / "knowledge" / "folder.md").mkdir()
+    assert len(search(root, "launch")) == 3
+    original = Path.resolve
+    outside = root.parent / "outside.md"
+
+    def resolve(path, *args, **kwargs):
+        if path.name in {"REGISTRY.md", "INBOX.md", "seo.md", "archive"}:
+            return outside
+        return original(path, *args, **kwargs)
+
+    real_read = Path.read_text
+
+    def read(path, *args, **kwargs):
+        assert path != outside and path.name not in {"REGISTRY.md", "INBOX.md", "seo.md", "past.md"}
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "read_text", read)
+    assert search(root, "launch password") == []

@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import venv
 from pathlib import Path
@@ -124,7 +123,9 @@ def _verify_core_wheel(
     if not (data_dir / ".plainbrain-folder").is_file():
         raise AssertionError(f"setup did not create .plainbrain-folder in {data_dir}")
     gitignore_text = (data_dir / ".gitignore").read_text(encoding="utf-8")
-    if "board/" not in gitignore_text or "reviews/" in gitignore_text:
+    # Ignore private team reports while keeping daily and weekly reviews visible.
+    rules = {line.strip().lstrip("/") for line in gitignore_text.splitlines()}
+    if not {"board/", "reviews/team/"} <= rules or rules & {"reviews", "reviews/", "reviews/*", "reviews/**"}:
         raise AssertionError(f"Unexpected .gitignore contents in {data_dir}: {gitignore_text!r}")
     if (data_dir / "scripts").exists() or (data_dir / "plainbrain").exists():
         raise AssertionError(f"setup copied code into data folder {data_dir}")

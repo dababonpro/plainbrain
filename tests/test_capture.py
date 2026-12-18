@@ -1,9 +1,8 @@
 import os
+import threading
 from pathlib import Path
 
 import pytest
-
-import threading
 
 from scripts.capture import CaptureError, capture_line, drop_lines, inbox_lock, repo_view
 from scripts.model import inbox_items
@@ -260,6 +259,7 @@ def test_a_crashed_holder_releases_the_lock(tmp_path, monkeypatch):
     """The operating system drops the lock when the holder dies, so nobody has to judge a lock stale."""
     import subprocess
     import sys
+
     import scripts.capture as capture
     (tmp_path / "INBOX.md").write_text(VALID, encoding="utf-8")
     holder = (
@@ -291,3 +291,87 @@ def test_capture_refuses_a_root_that_is_not_plainbrain(tmp_path):
         drop_lines(missing, contains=["x"])
 
 
+
+
+@pytest.mark.parametrize("separator", ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_capture_rejects_every_embedded_line_separator(tmp_path, separator):
+    with pytest.raises(CaptureError, match="one non-empty line"):
+        capture_line(tmp_path, "demo", f"first{separator}- second", "2026-10-21")
+
+
+@pytest.mark.parametrize("operation", ["capture", "drop"])
+def test_failed_replace_keeps_original_and_cleans_up(tmp_path, monkeypatch, operation):
+    inbox = tmp_path.resolve() / "INBOX.md"
+    inbox.write_bytes(VALID.encode())
+
+    def refuse(temp, destination):
+        assert destination == inbox and temp.parent == inbox.parent
+        assert (inbox.parent / "INBOX.md.lock").exists()
+        assert temp.name.endswith(".tmp.lock")
+        assert temp.read_bytes() != inbox.read_bytes()
+        raise PermissionError("replacement blocked")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(CaptureError, match="replacement blocked"):
+        if operation == "capture":
+            capture_line(tmp_path, "demo", "new fact", "2026-10-21")
+        else:
+            drop_lines(tmp_path, contains=["old fact"])
+    assert inbox.read_bytes() == VALID.encode()
+    assert set(inbox.parent.iterdir()) == {inbox, inbox.with_name("INBOX.md.lock")}
+    with inbox_lock(tmp_path):  # Plainbrain keeps the lock file, but releases the OS lock.
+        pass
+
+
+@pytest.mark.parametrize("name", [
+    "", ".", "..", "../other", r"..\other", "/root", "C:repo", r"C:\repo", "repo:stream",
+    "nul", "CON.field", "aux", "PrN", "com1", "lpt9.txt", "name.",
+])
+def test_repo_view_rejects_non_folder_names_before_io(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(Path, "resolve", lambda *args, **kwargs: pytest.fail("unexpected filesystem lookup"))
+    with pytest.raises(CaptureError, match="folder name"):
+        repo_view(tmp_path, name, "2026-10-21")
+
+
+@pytest.mark.parametrize("name", [".config", "_tools", "demo-1.2", "console"])
+def test_repo_view_accepts_safe_project_names(tmp_path, name):
+    assert repo_view(tmp_path, name, "2026-10-21").startswith(f"# {name}\n")
+
+
+def test_repo_view_rejects_card_resolving_outside_projects(tmp_path, monkeypatch):
+    # Simulate symlink resolution even on Windows machines without symlink privileges.
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path.name == "linked.md":
+            return tmp_path / "outside.md"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(CaptureError, match="knowledge/projects"):
+        repo_view(tmp_path, "linked", "2026-10-21")
+
+
+def test_compact_repo_view_excerpts_the_card_and_skips_git(tmp_path, monkeypatch):
+    from plainbrain import capture
+
+    cards = tmp_path / "knowledge" / "projects"
+    cards.mkdir(parents=True)
+    checkout = tmp_path / "demo"
+    (checkout / ".git").mkdir(parents=True)
+    old = "Archived progress. " * 100
+    card = f"repo: '{checkout.as_posix()}'\n## Now\n{old}\n\nNext action.\n## History\nOther details."
+    (cards / "demo.md").write_text(card, encoding="utf-8")
+    calls = []
+
+    def scan(repo, folder):
+        calls.append((repo, folder))
+        return {"branches": [], "trees": [], "stashes": []}
+
+    monkeypatch.setattr(capture, "scan_repo", scan)
+    compact = repo_view(tmp_path, "demo", "2026-12-18", compact=True)
+    assert not calls and "Git scan skipped" in compact
+    assert "Excerpt" in compact and "Next action." in compact and len(compact) < 950
+    full = repo_view(tmp_path, "demo", "2026-12-18")
+    assert calls == [("demo", checkout)]
+    assert "Nothing unpushed" in full and old in full and "Other details" not in full

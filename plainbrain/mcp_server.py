@@ -4,7 +4,7 @@ Every tool reads the files in this checkout. The one write is `capture`, which a
 line to INBOX.md through the same locked, append-only path as `brain.py capture`.
 Registry, triage, and brief changes stay in a Plainbrain session.
 """
-import os
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -36,7 +36,7 @@ from plainbrain.search import search as ranked_search  # noqa: E402
 INSTRUCTIONS = (
     "Plainbrain is the owner's command system: REGISTRY.md is the only list of their commitments, "
     "INBOX.md holds raw capture, knowledge/ holds notes and project cards. "
-    "Start work in a repo with for_repo to see what the owner already owes there. "
+    "Use for_repo(repo, compact=True) for initial context. Use compact=False to check Git. "
     "Use search before asking the owner about a past decision, person, or ticket. "
     "At the end of a session, call capture once per fact worth tomorrow's brief: one sentence "
     "on what happened and what is left. Never capture a transcript. capture is the only write; "
@@ -64,14 +64,17 @@ def _registry():
 
 
 @server.tool()
-def for_repo(repo: str) -> str:
+def for_repo(repo: str, compact: bool = False) -> str:
     """What the owner owes in one repo: open registry items pointing at it, the newest inbox line
     from it, its project card's Now section, and unpushed local work. `repo` is the folder name,
-    for example my-website."""
+    for example my-website. compact=True excerpts long cards and skips Git."""
     root = _root()
     if root is None:
         return NOT_SET_UP
-    return repo_view(root, repo, _today())
+    try:
+        return repo_view(root, repo, _today(), compact=compact)
+    except CaptureError as exc:
+        return f"Invalid repo: {exc}"
 
 
 @server.tool()
@@ -138,15 +141,33 @@ def open_items(area: str = "", status: str = "active") -> list[dict]:
 
 
 @server.tool()
-def latest_brief() -> str:
-    """Today's brief if it exists, else the newest one, with its date in the first line."""
+def latest_brief(compact: bool = False) -> str:
+    """Newest brief. Prefer compact=True for focus, blockers, deadlines and next action.
+    Use the full version for inbox, unshipped work, and comparison details."""
     root = _root()
     if root is None:
         return NOT_SET_UP
     path = latest_brief_path(root / "reviews" / "daily")
     if path is None:
         return "No brief yet."
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    if not compact:
+        return text
+    skip = {"## Inbox clashes", "## Looks resolved", "## Unshipped", "## For the next brief"}
+    kept, omitted = [], []
+    for section in re.split(r"(?m)(?=^## )", text):
+        heading = section.partition("\n")[0].strip()
+        if heading in skip:
+            if heading == "## For the next brief":
+                focus = re.search(r"(?m)^focus:[ \t]+(\S+)[ \t]*$", section)
+                if focus:
+                    kept.append(f"focus: {focus[1]}\n")
+            omitted.append(heading[3:])
+        else:
+            kept.append(section)
+    if omitted:
+        kept.append("\nFull brief includes " + ", ".join(omitted) + ".\n")
+    return "".join(kept)
 
 
 @server.tool()

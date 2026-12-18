@@ -382,7 +382,12 @@ def main() -> int:
     if rust is not None:
         import subprocess
 
-        run = subprocess.run([str(rust), *sys.argv[1:]], input=raw)
+        # The launcher already expanded the configured home, including ~/ paths.
+        # Pass it to the child so older native guards protect the same folder.
+        env = os.environ.copy()
+        if GLOBAL_MODE and HOME is not None:
+            env["BRAIN_ROOT"] = str(HOME)
+        run = subprocess.run([str(rust), *sys.argv[1:]], input=raw, env=env)
         return run.returncode
     text = raw.decode("utf-8-sig") if isinstance(raw, (bytes, bytearray)) else raw
     try:

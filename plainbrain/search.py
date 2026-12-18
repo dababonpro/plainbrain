@@ -75,25 +75,62 @@ def _inbox(rel: str, text: str) -> list[Chunk]:
     ]
 
 
-def build_index(root: Path) -> list[Chunk]:
-    root = Path(root)
-    chunks: list[Chunk] = []
-    registry = root / "REGISTRY.md"
-    if registry.is_file():
-        chunks += _split("REGISTRY.md", registry.read_text(encoding="utf-8"), _ITEM, "registry")
-    inbox = root / "INBOX.md"
-    if inbox.is_file():
-        chunks += _inbox("INBOX.md", inbox.read_text(encoding="utf-8"))
+def _inside(root: Path, path: Path) -> Path | None:
+    """Resolve before opening so notes and linked folders stay in the data root."""
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return resolved if resolved.is_relative_to(root) else None
+
+
+def _documents(root: Path):
+    for name in ("REGISTRY.md", "INBOX.md"):
+        path = _inside(root, root / name)
+        if path is not None and path.is_file():
+            yield name, path.read_text(encoding="utf-8")
     for folder in ("knowledge", "archive"):
-        base = root / folder
-        if not base.is_dir():
+        base = _inside(root, root / folder)
+        if base is None or not base.is_dir():
             continue
         for path in sorted(base.rglob("*.md")):
-            rel = path.relative_to(root).as_posix()
+            rel = (Path(folder) / path.relative_to(base)).as_posix()
             if rel == "knowledge/LOG.md":
                 continue
-            chunks += _split(rel, path.read_text(encoding="utf-8", errors="replace"), _HEADING, path.stem)
-    return [_count(chunk) for chunk in chunks]
+            resolved = _inside(root, path)
+            if resolved is not None and resolved.is_file():
+                yield rel, resolved.read_text(encoding="utf-8", errors="replace")
+
+
+# Keep just the last corpus in this process. Compare content, so a same-size
+# edit with a preserved timestamp is visible even to a long-lived MCP server.
+_previous: dict[Path, tuple[str, list[Chunk]]] = {}
+
+
+def build_index(root: Path) -> list[Chunk]:
+    global _previous
+    root = Path(root).resolve()
+    previous = _previous
+    current = {}
+    chunks: list[Chunk] = []
+    for rel, text in _documents(root):
+        path = root / rel
+        cached = previous.get(path)
+        if cached is not None and cached[0] == text:
+            section = cached[1]
+        else:
+            if rel == "INBOX.md":
+                section = _inbox(rel, text)
+            elif rel == "REGISTRY.md":
+                section = _split(rel, text, _ITEM, "registry")
+            else:
+                section = _split(rel, text, _HEADING, path.stem)
+            for chunk in section:
+                _count(chunk)
+        current[path] = (text, section)
+        chunks.extend(section)
+    _previous = current
+    return chunks
 
 
 def _snippet(chunk: Chunk, wanted: set[str], width: int = 240) -> tuple[int, str]:
